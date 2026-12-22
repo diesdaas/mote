@@ -102,10 +102,13 @@ const BACK_BYTES = WORK_BYTES + METER_BYTES + HEIGHTS * 4 + STEPS_BYTES + WIDE_B
 const READBACKS = 6;
 const MOST_BLOCKS = 1 << 20;
 const MOST_WIDE = 1 << 16;
+/** Splats exactly as near as another, a frame. At 4K up to 33,000 were counted; beyond the list the first one keeps the pixel. */
+const MOST_TIES = 1 << 16;
 
 interface Back { readonly buffer: GPUBuffer; busy: boolean }
 interface Groups {
     cut: GPUBindGroup; finish: GPUBindGroup; hull: GPUBindGroup; splat: GPUBindGroup; wide: GPUBindGroup; shade: GPUBindGroup; filter: GPUBindGroup;
+    ties: GPUBindGroup | null;
     /** The scene's own cut, if it has one. */
     show: { program: GPUComputePipeline; group: GPUBindGroup } | null;
     feet?: GPUBindGroup;
@@ -166,6 +169,8 @@ export class Renderer {
     private readonly blocks: GPUBuffer;
     private readonly wide: GPUBuffer;
     private readonly noneWide: GPUBuffer;
+    /** For cards without 64-bit atomics: nearest32.wgsl. */
+    private readonly ties: GPUBuffer | null;
     private readonly backs: Back[];
     private readonly sampler: GPUSampler;
     private programs: Programs | null = null;
@@ -206,6 +211,7 @@ export class Renderer {
         this.wide = own('wide', WIDE_BYTES + MOST_WIDE * 4, STORAGE | INDIRECT | COPY_DST | COPY_SRC);
         this.noneWide = own('none wide', WIDE_BYTES, COPY_SRC | COPY_DST);
         device.queue.writeBuffer(this.noneWide, 0, new Uint32Array([6, 0, 0, 0]));
+        this.ties = gpu.atomics64 ? null : own('ties', 4 + MOST_TIES * 12, STORAGE | COPY_DST);
         this.backs = Array.from({ length: READBACKS }, () => ({ buffer: own('back', BACK_BYTES, MAP_READ | COPY_DST), busy: false }));
         this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
         this.air = new Air(gpu);
@@ -276,8 +282,9 @@ export class Renderer {
             cut: bind(gpu, p.cut, uniform, scene.pages, drawing),
             finish: bind(gpu, p.finish, null, null, drawing),
             hull: bind(gpu, p.hull, uniform, scene.pages, blocks),
-            splat: bind(gpu, p.splat, uniform, scene.pages, drawing, scene.place, scene.look, seen, solid, wide),
-            wide: bind(gpu, p.wide, uniform, scene.pages, drawing, scene.table, scene.place, scene.look, wide, seen, solid),
+            splat: bind(gpu, p.splat, uniform, scene.pages, drawing, scene.place, scene.look, seen, solid, wide, null, this.ties),
+            wide: bind(gpu, p.wide, uniform, scene.pages, drawing, scene.table, scene.place, scene.look, wide, seen, solid, this.ties),
+            ties: p.ties && bind(gpu, p.ties, seen, this.ties),
             shade: bind(gpu, p.shade, uniform, seen, scene.look, picture.createView(), offsets.createView(), scene.pages, scene.place, solid, meter,
                 drawing, scene.table, sight, ...this.charts.looks, ...this.air.looks),
             filter: bind(gpu, p.filter, uniform, picture.createView(), offsets.createView(), smoothed.createView()),
@@ -398,6 +405,7 @@ export class Renderer {
             encoder.clearBuffer(this.drawing!, 0, WORK_BYTES);
             encoder.clearBuffer(this.seen!);
             encoder.copyBufferToBuffer(this.noneWide, 0, this.wide, 0, WIDE_BYTES);
+            if (this.ties) encoder.clearBuffer(this.ties, 0, 4);
             const cut = encoder.beginComputePass(says('cut'));
             cut.setPipeline(groups.show?.program ?? p.cut);
             cut.setBindGroup(0, groups.show?.group ?? groups.cut);
@@ -430,6 +438,7 @@ export class Renderer {
             wide.setBindGroup(0, groups.wide);
             wide.drawIndirect(this.wide, 0);
             wide.end();
+            if (p.ties && groups.ties) one('ties', p.ties, groups.ties, MOST_TIES / 64);
             one('shade', p.shade, groups.shade, ...tiles);
             one('filter', p.filter, groups.filter, ...tiles);
         };
@@ -530,6 +539,7 @@ interface Programs {
     readonly hull: GPURenderPipeline;
     readonly splat: GPUComputePipeline;
     readonly wide: GPURenderPipeline;
+    readonly ties: GPUComputePipeline | null;
     readonly shade: GPUComputePipeline;
     readonly filter: GPUComputePipeline;
     readonly pops: GPUComputePipeline;
@@ -545,7 +555,7 @@ async function loadPrograms(gpu: Gpu, format: GPUTextureFormat): Promise<Program
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
     });
     const wide = async (): Promise<GPURenderPipeline> => {
-        const module = await shaderModule(gpu, 'wide', ['atomic_vec2u_min_max']);
+        const module = await shaderModule(gpu, 'wide');
         return gpu.device.createRenderPipelineAsync({
             label: 'wide', layout: 'auto',
             vertex: { module, entryPoint: 'corner' },
@@ -562,17 +572,18 @@ async function loadPrograms(gpu: Gpu, format: GPUTextureFormat): Promise<Program
             fragment: { module, entryPoint: 'show', targets: [{ format }] },
         });
     };
-    const [cut, finish, hulls, splat, wides, shade, filter, pops, feet, shown] = await Promise.all([
+    const [cut, finish, hulls, splat, wides, ties, shade, filter, pops, feet, shown] = await Promise.all([
         computeProgram(gpu, 'cut'),
         computeProgram(gpu, 'cut', { entry: 'finish' }),
         hull(),
-        computeProgram(gpu, 'splat', { enable: ['atomic_vec2u_min_max'] }),
+        computeProgram(gpu, 'splat'),
         wide(),
+        gpu.atomics64 ? null : computeProgram(gpu, 'ties'),
         computeProgram(gpu, 'shade'),
         computeProgram(gpu, 'filter'),
         computeProgram(gpu, 'pops'),
         computeProgram(gpu, 'feet'),
         present(),
     ]);
-    return { cut, finish, hull: hulls, splat, wide: wides, shade, filter, pops, feet, present: shown };
+    return { cut, finish, hull: hulls, splat, wide: wides, ties, shade, filter, pops, feet, present: shown };
 }

@@ -157,7 +157,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= u32(F.width) || id.y >= u32(F.height)) { return; }
     let at = vec2f(id.xy) + 0.5;
     let view = normalize(ray_of(at));
-    let hit = settle(vec2i(id.xy));
+    let hit = settle(vec2i(id.xy)) & vec2u(NUMBER, 0xffffffffu);
     if (hit.y == 0u) {
         var light = vec3f(0.0);
         if ((F.flags & PLAIN_LIGHT) != 0u) { light = sky(view); } else { light = open_sky(view); }
