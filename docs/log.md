@@ -3,6 +3,74 @@
 What was measured and decided, newest first. The card is an RTX 3080, the browser Chrome 159, the picture 2560 x 1440,
 unless a line says otherwise.
 
+## 2026-12-22: cards without 64-bit atomics, and shorter loops in the light
+
+Measured on an M1 Max (32 cores, macOS 27.3) at 1440 x 1000 unless a line says otherwise, the passes alone on a frozen scene
+with nothing else on the card. None of it was timed on an RTX card, or on any card with 64-bit atomics.
+
+**Nearest wins in two 32-bit words** (`nearest32.wgsl`, `ties.wgsl`). Apple's M1 has no `atomic-vec2u-min-max`. The plan was
+against a slower second path; this is the same pass with another last step, and draws the same picture bit for bit. A splat reads
+the number in the pixel, wins on nearness with a 32-bit maximum, and exchanges the number only for the one it read. Splats
+exactly as near as another go on a list, and the largest number gets the pixel, as with the 64-bit maximum. Cards with 64-bit
+atomics run what they ran before (`nearest64.wgsl`). Against two exact passes, splat and wide together, ms (tenth percentile):
+
+| View | Two passes | One pass |
+| --- | ---: | ---: |
+| ground, 9.6 M splats | 3.54 | 2.23 |
+| stones at your feet, 2.4 M | 2.36 | 2.23 |
+| ground with 163,000 wide splats | 6.29 | 3.28 |
+| ground at 4K, 21.8 M | 15.47 | 11.08 |
+| stones at 4K, 5.0 M | 14.22 | 12.85 |
+
+No pixel differed in any of them, in depth or in number. Two mistakes on the way, both worth knowing:
+
+- **Pixels that only help.** At a triangle's edge the card also runs pixels outside it and throws their writes away. In
+  `wide.wgsl` one of those tried for ever to put its number in. Now they leave at once (`sample_mask`), and the loop has an end.
+- **Splat 0** looked like an empty pixel, and one farther away could take its place. Every number put in now carries a mark, bit
+  31, and readers take it off (`NUMBER` in `common.wgsl`). The first test had started counting at 1 and could not see it.
+
+The new check "Nearest wins in two 32-bit words as it does in 64 bits" runs on every card. It went red for a store without
+the exchange, for ties left alone and for splat 0.
+
+**Shorter loops in the light.** On this card a rare case inside a loop costs every pixel. Four of them now stand apart:
+
+- `sun_free`: charts that stand have a loop of their own, and only those that change hands read the one before them. That makes
+  two calls to `free_in` where a note asked for one, to keep the program small; on this card two are faster.
+- `free_in` leaves at once if the tile at the place itself says that nothing near stands higher.
+- `gather_dome`: with nothing overhead, a short loop.
+- `look_in`: on open ground one gather says that there is no roof, instead of four loads.
+
+| Shade, ms | Before | After |
+| --- | ---: | ---: |
+| ground, at rest | 7.47 | 5.57 |
+| stones, high sun | 8.78 | 6.29 |
+| 300 m up, low sun | 9.11 | 7.27 |
+| ground, low sun | 6.88 | 5.64 |
+| in flight, ten charts of twenty changing hands | 11.08 | 9.57 |
+| from orbit, 2560 x 1440 | 2.42 | 2.49 |
+| ground at 4K | 40.76 | 30.21 |
+| stones at 4K | 54.66 | 38.93 |
+
+In flight the gain hangs on which charts change hands: 14 to 46 % in five runs. From orbit the two calls cost 3 to 4 %.
+
+The first two changed no value in 168 pictures, 56 places of the sun over ground, stones and hills. The second is not proven: a
+place lifted into the next tile could see something the first tile does not know. The same test asked at the lifted place too is
+exact, and cost more than it saved. All four together change some 5 to 50 of 4.3 million values, by at most 0.1 %, the last step
+of a 16-bit float; the short loop in `gather_dome` does that. Tried and dropped: the eight ways four at a time (7 % slower), sines
+worked out ahead, the ring as a table, reading the chart before only when asked.
+
+`npm run bench` with the light as it was and as it is, one run each, at 2560 x 1440, shade in ms: standing at the start 21.4 and
+17.8, at your feet 31.2 and 25.6, 60 m up 28.8 and 23.9, 2 km up 21.5 and 19.7, from orbit 3.1 and 3.5. Whole frames on a 4K
+screen: with every pixel 67.0 and 56.5 standing, 101 and 95 at 60 m up; with 1440 lines 34.3 and 31.6, 49.9 and 46.2. So an M1 Max
+runs mote at some 30 frames a second with 1440 lines and the upscaler. Shade is by far the largest part of what is left.
+
+`npm run check`: all 83 passed, the first full run on this card. It took 19 minutes, so the 570 s `scripts/check.ts` waits are too
+short here, as are the 180 s of `scripts/bench.ts`; both were run with a longer wait and are left as they are.
+
+Open: while this was being worked out the card hung twice under test programs of its own, the second time in a cold start at full
+size with other programs busy on the card. The reason was not found. It has not come back since, in the checks, the benchmark or
+the page.
+
 ## 2026-12-21: the hull in merged cubes, and a brick refined in one workgroup
 
 Two of the five parts of Yowshi's pull request ([#5](https://github.com/3merillon/mote/pull/5)), merged as `811ea49`. Figures

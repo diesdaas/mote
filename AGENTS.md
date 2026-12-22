@@ -159,8 +159,8 @@ first. Read both before changing anything, and add to the log when a step ends.
 - A shadow is looked up smoothly (`cubic_shut` in `sun.wgsl`): two texels alone leave a kink at each texel's edge, and far shadows
   show the squares. Near the hole in a sun chart the next smaller one holds every brick at twice the detail, while bricks that split
   across the edge of the hole tear the surface the larger one has, and open ground shades itself. So there only what stands beyond
-  `HELD_BY_NEXT` shuts the light out, and what stands close fades in from `LEFT_TO_NEXT`. Keep one call to `free_in` and one to
-  `shut_at`, so that the shading program stays small.
+  `HELD_BY_NEXT` shuts the light out, and what stands close fades in from `LEFT_TO_NEXT`. Keep one call to `shut_at` and two to
+  `free_in`, one for the charts that stand and one for those that change hands, so that the shading program stays small.
 - On a chart a splat on a steep side is narrower than a texel and slips between texel centres: a pinhole, and a speck of sun inside a
   shadow. On the sun's charts of less than a kilometre it reaches a texel inward (`chart-splat.wgsl`), and craggy bricks are thinned
   less (`chart-cut.wgsl`). Charts of whole mountains do neither: it would cost time and widen their ridges.

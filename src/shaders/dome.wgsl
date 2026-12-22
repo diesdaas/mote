@@ -76,7 +76,13 @@ fn look_in(level: u32, look: u32, rel: vec3f, n: vec3f, ask_roof: bool) -> Skyli
         round_ = atan(max(tan(min(round_, vec4f(0.99)) * (0.25 * TAU)) - above, vec4f(0.0))) * (4.0 / TAU);
     }
     var r = vec2f(NO_ROOF, 0.0);
-    if (ask_roof) { r = roof_at(p.xy, p.z, c.half_, k); }
+    if (ask_roof) {
+        // On open ground nothing has a roof, and one look at the four heights says that none stands high enough to be one.
+        let open_ground = top.y > 0.9999 && top.w <= NO_ROOF + 1e-4;
+        let four = textureGather(0, tops, level_, p.xy, k);
+        let highest = max(max(four.x, four.y), max(four.z, four.w)) + 0.5;
+        if (!open_ground || highest - p.z > 3.0 / f32(TOP_SIZE)) { r = roof_at(p.xy, p.z, c.half_, k); }
+    }
     let over = select(0.0, clamp((r.x + 0.5 - own_p.z) * 2.0 * c.half_, 0.0, 600.0), r.y > 1e-4);
     let ball = 1.0 - smoothstep(0.76, 0.88, length(rel + c.offset) / c.half_);
     return Skyline(up, round_, over, r.y, top.y * ball);
@@ -358,6 +364,39 @@ fn gather_dome(around: Skyline, edges: mat2x4f, under: f32, high_roof: f32, c: C
     var seen_ = 0.0;
     var lit_ground = 0.0;
     var ambient_ground = 0.0;
+    if (under <= 0.0) {
+        // Nothing overhead, as nearly everywhere: each way has sky from the skyline up, and what stands there below it. The
+        // loop further down says the same; this one is short, and the few places under a rock no longer cost the others.
+        for (var i = 0u; i < 8u; i++) {
+            let way = way_of(i);
+            let dir = c.right * way.x + c.up * way.y;
+            let level_part = dot(n, dir);
+            var plane_lo = -0.25 * TAU;
+            var plane_hi = 0.25 * TAU;
+            if (high >= 0.0) { plane_lo = atan2(-level_part, max(high, 1e-4)); }
+            else { plane_hi = atan2(level_part, -high); }
+            let whole_i = form_of(plane_lo, plane_hi, high, level_part);
+            if (whole_i <= 0.0) { continue; }
+
+            let sky_lo = select(around.round_[i >> 1u], around.up[i >> 1u], (i & 1u) == 0u) * (0.25 * TAU);
+            let lo = max(sky_lo, plane_lo);
+            var sky_i = 0.0;
+            if (lo < plane_hi) {
+                sky_i = whole_i;
+                if (sky_lo > plane_lo) { sky_i = form_of(lo, plane_hi, high, level_part); }
+                let middle = 0.5 * (lo + plane_hi);
+                light += max(base + rise * sin(middle) + side * (dot(dir, sunward) * cos(middle)), vec3f(0.0)) * sky_i;
+                seen_ += sky_i;
+            }
+            let wall_i = max(whole_i - sky_i, 0.0);
+            if (wall_i > 0.0) {
+                let face_sun = cos(sky_lo) * max(sun_up, 0.0) - sin(sky_lo) * dot(dir, F.sun);
+                lit_ground += wall_i * clamp(face_sun / max(sun_up, 0.15), 0.0, 1.25);
+            }
+            ambient_ground += wall_i;
+        }
+        return Gathered(light, seen_, lit_ground, ambient_ground);
+    }
     for (var i = 0u; i < 8u; i++) {
         let way = way_of(i);
         let dir = c.right * way.x + c.up * way.y;

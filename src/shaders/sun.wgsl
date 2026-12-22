@@ -16,10 +16,21 @@ fn sun_free(rel: vec3f, n: vec3f, cell: f32, taps: u32) -> f32 {
     let graze = sqrt(max(0.0, 1.0 - dot(n, F.sun) * dot(n, F.sun)));
     let lift = SUN_BIAS * (1.0 + GRAZE * graze);
     let fit = u32(max(0, i32(ceil(log2(max(F.radius * cell * f32(SUN_SIZE) / (96.0 * FIRST_HALF), 1.0))))));
-    // The old and new charts are combined before blending between them: blending each chart first flashed 50 % sun
-    // midway through every handoff where a stone or hill moved from one chart into the next while zooming. One call site
-    // to `free_in` keeps the inlined shade program small enough for full warp occupancy.
+    // Most charts stand, and only those that change hands have one before them to read. In a short loop of their own the
+    // standing ones took a tenth to an eighth less of the whole pass on an M1 Max, also in flight.
+    var changing = 0u;
     for (var k = 0u; k < SUN_CHARTS; k++) {
+        let c = charts[k];
+        if (c.shown < 1.0 || c.half_ <= 0.0) { changing |= 1u << k; continue; }
+        free_now = min(free_now, free_in(c, k, rel, n, cell, lift, fit, taps));
+        if (free_now <= 0.0) { return 0.0; }
+    }
+    if (changing == 0u) { return free_now; }
+    free_was = free_now;
+    // The old and new charts are combined before blending between them: blending each chart first flashed 50 % sun
+    // midway through every handoff where a stone or hill moved from one chart into the next while zooming.
+    for (var k = 0u; k < SUN_CHARTS; k++) {
+        if (((changing >> k) & 1u) == 0u) { continue; }
         let c = charts[k];
         let was = charts[ALL_CHARTS + k];
         let retiring = was.half_ > 0.0 && (c.half_ == 0.0 || was.level != c.level);
@@ -27,7 +38,7 @@ fn sun_free(rel: vec3f, n: vec3f, cell: f32, taps: u32) -> f32 {
         var now_k = 1.0;
         var has_was = false;
         var in_ring = 1.0;
-        if (!retiring && c.shown < 1.0 && was.half_ > 0.0 && was.level == c.level) {
+        if (!retiring && was.half_ > 0.0 && was.level == c.level) {
             has_was = true;
             let exposed = was.hole > 0.5 && length(c.offset - was.offset) > 0.20 * was.half_;
             in_ring = select(1.0, smoothstep(0.20 * was.half_, 0.28 * was.half_, length(rel + was.offset)), exposed);
@@ -39,9 +50,7 @@ fn sun_free(rel: vec3f, n: vec3f, cell: f32, taps: u32) -> f32 {
             if (!use_was) {
                 now_k = val;
                 free_now = min(free_now, now_k);
-                if (c.shown >= 1.0) {
-                    free_was = min(free_was, now_k);
-                } else if (!has_was) {
+                if (!has_was) {
                     let diff = 1.0 - now_k;
                     w_sum += diff * c.shown;
                     d_sum += diff;
@@ -69,6 +78,11 @@ fn sun_free(rel: vec3f, n: vec3f, cell: f32, taps: u32) -> f32 {
 fn free_in(c: Chart, layer: u32, rel: vec3f, n: vec3f, cell: f32, lift: f32, fit: u32, taps: u32) -> f32 {
     let p_base = on_chart(c, rel);
     if (any(p_base.xy < vec2f(-0.04)) || any(p_base.xy > vec2f(1.04)) || p_base.z >= 1.01) { return 1.0; }
+    // Most places have nothing over them for a tile's width all round: nothing more to work out. `shut_at` asks the same
+    // where the lifted place lies, which may be a tile further on; asked there too, this cost more than it saved. The two
+    // never differed in 168 pictures, the sun turned through 56 places over ground, stones and hills.
+    let tile = vec2i(clamp(p_base.xy, vec2f(0.0), vec2f(0.99999)) * f32(SUN_SIZE / TILE));
+    if (textureLoad(tiles, tile, layer, 0).x <= p_base.z) { return 1.0; }
     // A little off the ground, or it would shade itself: by a texel or so, in the charts that hold the ground here. A chart
     // holds the bricks of its own ring only, and the ring of a larger one starts further out: from there this place is far
     // inside, and only throws back what lies further out. Lifted by that chart's texels, a stone rose out of the thin end
